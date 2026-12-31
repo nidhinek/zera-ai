@@ -1,0 +1,150 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="rose"] {
+  --brand-primary: #9d3b56;
+  --brand-hover: #7e2c43;
+  --brand-deep: #461626;
+  --brand-soft: #fbf1f3;
+  --brand-canvas: #faf6f5;
+  --brand-muted: #f3ecea;
+  --brand-hairline: #e9dcda;
+  --brand-gold: #c99a5b;
+  --brand-gold-deep: #8c5c26;
+  --brand-gold-soft: #faf2e4;
+  --brand-ink: #231a1d;
+  --brand-ink-muted: #625559;
+  --brand-chart-alt: #c99a5b;
+  --brand-chart-third: #c97b8e;
+}
+
+[data-theme="plum"] {
+  --brand-primary: #632b54;
+  --brand-hover: #4b1f3f;
+  --brand-deep: #2e1127;
+  --brand-soft: #f7eef4;
+  --brand-canvas: #fbf8fa;
+  --brand-muted: #f1eaef;
+  --brand-hairline: #e5dae2;
+  --brand-gold: #c88a65;
+  --brand-gold-deep: #8a5332;
+  --brand-gold-soft: #f8efe9;
+  --brand-ink: #211920;
+  --brand-ink-muted: #61545f;
+  --brand-chart-alt: #c88a65;
+  --brand-chart-third: #9c5f8a;
+}
+
+[data-theme="terracotta"] {
+  --brand-primary: #9e4a3b;
+  --brand-hover: #7e382c;
+  --brand-deep: #471d16;
+  --brand-soft: #faf0ed;
+  --brand-canvas: #faf7f3;
+  --brand-muted: #f2ece5;
+  --brand-hairline: #e8ddd2;
+  --brand-gold: #c89b3c;
+  --brand-gold-deep: #896317;
+  --brand-gold-soft: #f9f1df;
+  --brand-ink: #241c1a;
+  --brand-ink-muted: #645854;
+  --brand-chart-alt: #c89b3c;
+  --brand-chart-third: #c97f6e;
+}
+
+[data-theme="emerald"] {
+  --brand-primary: #064e3b;
+  --brand-hover: #04392b;
+  --brand-deep: #042d22;
+  --brand-soft: #ecf4f1;
+  --brand-canvas: #faf9f6;
+  --brand-muted: #f2efe9;
+  --brand-hairline: #e6e0d5;
+  --brand-gold: #d4af37;
+  --brand-gold-deep: #8b6b12;
+  --brand-gold-soft: #f9f3e1;
+  --brand-ink: #1a1d1b;
+  --brand-ink-muted: #555c58;
+  --brand-chart-alt: #d4af37;
+  --brand-chart-third: #2e7d67;
+}
+
+@theme inline {
+  --color-brand: var(--brand-primary);
+  --color-brand-hover: var(--brand-hover);
+  --color-brand-deep: var(--brand-deep);
+  --color-brand-soft: var(--brand-soft);
+  --color-canvas: var(--brand-canvas);
+  --color-canvas-muted: var(--brand-muted);
+  --color-hairline: var(--brand-hairline);
+  --color-accent: var(--brand-gold);
+  --color-accent-deep: var(--brand-gold-deep);
+  --color-accent-soft: var(--brand-gold-soft);
+  --color-ink: var(--brand-ink);
+  --color-ink-muted: var(--brand-ink-muted);
+  --font-display: "Cormorant Garamond", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--brand-canvas);
+    color: var(--brand-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  h1,
+  h2,
+  .font-display {
+    font-family: var(--font-display);
+  }
+
+  button,
+  a,
+  select,
+  input,
+  textarea {
+    touch-action: manipulation;
+  }
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+@keyframes sheetIn {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

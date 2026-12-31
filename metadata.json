@@ -1,0 +1,6 @@
+{
+  "name": "Zera Collections Admin",
+  "description": "Mobile-first boutique admin dashboard for Zera Collections to manage products, inventory, orders, and festive banners.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
