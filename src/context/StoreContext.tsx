@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { User } from '@supabase/supabase-js';
 import {
   Banner,
   BrandThemeId,
@@ -23,6 +24,23 @@ import {
   INITIAL_PRODUCTS,
   STANDARD_SHIPPING_FEE,
 } from '../data/mockData';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  deleteAdDb,
+  deleteBannerDb,
+  deleteBroadcastDb,
+  deleteProductDb,
+  fetchAdminPrivateData,
+  fetchPublicStoreData,
+  insertOrderDb,
+  saveSiteSettingsDb,
+  syncBannerOrderDb,
+  updateOrderStatusDb,
+  upsertAdDb,
+  upsertBannerDb,
+  upsertBroadcastDb,
+  upsertProductDb,
+} from '../lib/supabaseRepo';
 
 const STORAGE_KEY = 'zera_collections_store_v4';
 
@@ -109,6 +127,9 @@ interface StoreContextValue {
   setCartOpen: (open: boolean) => void;
   checkoutOpen: boolean;
   setCheckoutOpen: (open: boolean) => void;
+  authUser: User | null;
+  authLoading: boolean;
+  signOut: () => Promise<void>;
   toasts: ToastMessage[];
   addProduct: (input: Omit<Product, 'id' | 'sku' | 'createdAt' | 'inStock'>) => Product;
   updateProduct: (id: string, patch: Partial<Product>) => void;
@@ -165,12 +186,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [toasts, setToasts] = useState<ToastMessage[]>([]);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [authLoading, setAuthLoading] = useState<boolean>(isSupabaseConfigured);
 
   // Apply live theme attribute on <html>
   useEffect(() => {
     document.documentElement.dataset.theme = brandTheme;
   }, [brandTheme]);
 
+  // Persist locally (always keeps shopping cart & acts as instant fallback when Supabase env vars are absent)
   useEffect(() => {
     try {
       const payload: PersistedState = {
@@ -185,7 +209,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
     } catch {
-      // Ignore quota errors so session state stays responsive
+      // Ignore quota errors
     }
   }, [products, orders, banners, ads, brandTheme, cart, broadcasts, marketingSettings]);
 
@@ -204,11 +228,88 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     [dismissToast],
   );
 
+  // Hydrate Supabase Auth + Public Storefront Data when configured
+  useEffect(() => {
+    if (!isSupabaseConfigured || !supabase) {
+      setAuthLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+
+    fetchPublicStoreData()
+      .then((data) => {
+        if (cancelled) return;
+        if (data.products.length > 0) setProducts(data.products);
+        if (data.banners.length > 0) setBanners(data.banners);
+        if (data.ads.length > 0) setAds(data.ads);
+        if (data.brandTheme && BRAND_THEMES.some((t) => t.id === data.brandTheme)) {
+          setBrandThemeState(data.brandTheme);
+        }
+        if (data.marketingSettings) {
+          setMarketingSettings(data.marketingSettings);
+        }
+      })
+      .catch(() => {
+        // Leave initial data intact and surface a quiet toast only on failure
+        if (!cancelled) pushToast('Could not sync storefront data from database.', 'warning');
+      });
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (cancelled) return;
+      setAuthUser(data.session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setAuthUser(session?.user ?? null);
+      setAuthLoading(false);
+    });
+
+    return () => {
+      cancelled = true;
+      listener.subscription.unsubscribe();
+    };
+  }, [pushToast]);
+
+  // Fetch admin-only tables (orders, broadcasts) once authenticated via Supabase
+  useEffect(() => {
+    if (!isSupabaseConfigured || !authUser) return;
+    let cancelled = false;
+    fetchAdminPrivateData()
+      .then((data) => {
+        if (cancelled) return;
+        setOrders(data.orders);
+        setBroadcasts(data.broadcasts);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          pushToast('Ensure your email is in public.admin_users in Supabase.', 'warning');
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, pushToast]);
+
+  const signOut = useCallback(async () => {
+    if (supabase) {
+      await supabase.auth.signOut();
+    }
+    setAuthUser(null);
+    pushToast('Signed out.', 'info');
+  }, [pushToast]);
+
   const setBrandTheme = useCallback(
     (theme: BrandThemeId) => {
       setBrandThemeState(theme);
       const meta = BRAND_THEMES.find((t) => t.id === theme);
       if (meta) pushToast(`Theme switched to ${meta.name}.`, 'info');
+      if (isSupabaseConfigured) {
+        saveSiteSettingsDb({ brandTheme: theme }).catch(() =>
+          pushToast('Could not save theme to database.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -226,6 +327,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       setProducts((prev) => [newProduct, ...prev]);
       pushToast(`${newProduct.title} added to inventory.`);
+      if (isSupabaseConfigured) {
+        upsertProductDb(newProduct).catch(() =>
+          pushToast('Failed to save product to Supabase.', 'warning'),
+        );
+      }
       return newProduct;
     },
     [pushToast],
@@ -233,6 +339,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const updateProduct = useCallback(
     (id: string, patch: Partial<Product>) => {
+      let updated: Product | null = null;
       setProducts((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
@@ -243,10 +350,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : patch.stock !== undefined
                 ? nextStock > 0
                 : item.inStock;
-          return { ...item, ...patch, stock: nextStock, inStock: nextInStock };
+          updated = { ...item, ...patch, stock: nextStock, inStock: nextInStock };
+          return updated;
         }),
       );
       pushToast('Product details updated.');
+      if (isSupabaseConfigured && updated) {
+        upsertProductDb(updated).catch(() =>
+          pushToast('Failed to update product in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -254,6 +367,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const toggleProductStock = useCallback(
     (id: string) => {
       let message = 'Stock updated.';
+      let updated: Product | null = null;
       setProducts((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
@@ -262,10 +376,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           message = nextInStock
             ? `${item.title} marked In Stock.`
             : `${item.title} marked Out of Stock.`;
-          return { ...item, inStock: nextInStock, stock: nextStock };
+          updated = { ...item, inStock: nextInStock, stock: nextStock };
+          return updated;
         }),
       );
       pushToast(message, 'info');
+      if (isSupabaseConfigured && updated) {
+        upsertProductDb(updated).catch(() =>
+          pushToast('Failed to update stock in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -274,6 +394,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (id: string) => {
       setProducts((prev) => prev.filter((item) => item.id !== id));
       pushToast('Product removed from inventory.', 'info');
+      if (isSupabaseConfigured) {
+        deleteProductDb(id).catch(() =>
+          pushToast('Failed to delete product in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -284,6 +409,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         prev.map((order) => (order.id === id ? { ...order, status } : order)),
       );
       pushToast(`Order ${id} marked as ${status}.`);
+      if (isSupabaseConfigured) {
+        updateOrderStatusDb(id, status).catch(() =>
+          pushToast('Failed to update order status in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -413,9 +543,14 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         note: note?.trim() || undefined,
       };
       setOrders((prev) => [newOrder, ...prev]);
+      if (isSupabaseConfigured) {
+        insertOrderDb(newOrder).catch(() =>
+          pushToast('Order saved locally; check Supabase RLS policy.', 'warning'),
+        );
+      }
       return newOrder;
     },
-    [cart, cartSubtotal, cartShipping],
+    [cart, cartSubtotal, cartShipping, pushToast],
   );
 
   const addBanner = useCallback(
@@ -425,7 +560,15 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
         id: `ban-${Date.now()}`,
         updatedAt: 'Updated Just Now',
       };
-      setBanners((prev) => [next, ...prev]);
+      setBanners((prev) => {
+        const updated = [next, ...prev];
+        if (isSupabaseConfigured) {
+          syncBannerOrderDb(updated).catch(() =>
+            pushToast('Failed to save banner to Supabase.', 'warning'),
+          );
+        }
+        return updated;
+      });
       pushToast(`Banner "${next.title}" added.`);
     },
     [pushToast],
@@ -433,14 +576,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
 
   const updateBanner = useCallback(
     (id: string, patch: Partial<Banner>) => {
+      let updatedBanner: Banner | null = null;
+      let sortOrder = 0;
       setBanners((prev) =>
-        prev.map((banner) =>
-          banner.id === id
-            ? { ...banner, ...patch, updatedAt: 'Updated Just Now' }
-            : banner,
-        ),
+        prev.map((banner, idx) => {
+          if (banner.id !== id) return banner;
+          sortOrder = idx;
+          updatedBanner = { ...banner, ...patch, updatedAt: 'Updated Just Now' };
+          return updatedBanner;
+        }),
       );
       pushToast('Banner saved.');
+      if (isSupabaseConfigured && updatedBanner) {
+        upsertBannerDb(updatedBanner, sortOrder).catch(() =>
+          pushToast('Failed to update banner in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -448,38 +599,60 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const toggleBannerActive = useCallback(
     (id: string) => {
       let message = 'Banner updated.';
+      let updatedBanner: Banner | null = null;
+      let sortOrder = 0;
       setBanners((prev) =>
-        prev.map((banner) => {
+        prev.map((banner, idx) => {
           if (banner.id !== id) return banner;
+          sortOrder = idx;
           const nextActive = !banner.active;
           message = nextActive
             ? `"${banner.title}" is now active on the storefront.`
             : `"${banner.title}" hidden from storefront.`;
-          return { ...banner, active: nextActive, updatedAt: 'Updated Just Now' };
+          updatedBanner = { ...banner, active: nextActive, updatedAt: 'Updated Just Now' };
+          return updatedBanner;
         }),
       );
       pushToast(message, 'info');
+      if (isSupabaseConfigured && updatedBanner) {
+        upsertBannerDb(updatedBanner, sortOrder).catch(() =>
+          pushToast('Failed to update banner in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
 
-  const reorderBanner = useCallback((id: string, direction: 'up' | 'down') => {
-    setBanners((prev) => {
-      const idx = prev.findIndex((item) => item.id === id);
-      if (idx === -1) return prev;
-      const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
-      if (targetIdx < 0 || targetIdx >= prev.length) return prev;
-      const copy = [...prev];
-      const [moved] = copy.splice(idx, 1);
-      copy.splice(targetIdx, 0, moved);
-      return copy;
-    });
-  }, []);
+  const reorderBanner = useCallback(
+    (id: string, direction: 'up' | 'down') => {
+      setBanners((prev) => {
+        const idx = prev.findIndex((item) => item.id === id);
+        if (idx === -1) return prev;
+        const targetIdx = direction === 'up' ? idx - 1 : idx + 1;
+        if (targetIdx < 0 || targetIdx >= prev.length) return prev;
+        const copy = [...prev];
+        const [moved] = copy.splice(idx, 1);
+        copy.splice(targetIdx, 0, moved);
+        if (isSupabaseConfigured) {
+          syncBannerOrderDb(copy).catch(() =>
+            pushToast('Failed to reorder banners in Supabase.', 'warning'),
+          );
+        }
+        return copy;
+      });
+    },
+    [pushToast],
+  );
 
   const deleteBanner = useCallback(
     (id: string) => {
       setBanners((prev) => prev.filter((banner) => banner.id !== id));
       pushToast('Banner deleted.', 'info');
+      if (isSupabaseConfigured) {
+        deleteBannerDb(id).catch(() =>
+          pushToast('Failed to delete banner in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -493,18 +666,31 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       setAds((prev) => [next, ...prev]);
       pushToast(`Advertisement "${next.title}" added.`);
+      if (isSupabaseConfigured) {
+        upsertAdDb(next).catch(() =>
+          pushToast('Failed to save advertisement to Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
 
   const updateAd = useCallback(
     (id: string, patch: Partial<StoreAd>) => {
+      let updatedAd: StoreAd | null = null;
       setAds((prev) =>
-        prev.map((ad) =>
-          ad.id === id ? { ...ad, ...patch, updatedAt: 'Updated Just Now' } : ad,
-        ),
+        prev.map((ad) => {
+          if (ad.id !== id) return ad;
+          updatedAd = { ...ad, ...patch, updatedAt: 'Updated Just Now' };
+          return updatedAd;
+        }),
       );
       pushToast('Advertisement updated.');
+      if (isSupabaseConfigured && updatedAd) {
+        upsertAdDb(updatedAd).catch(() =>
+          pushToast('Failed to update advertisement in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -512,6 +698,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const toggleAdActive = useCallback(
     (id: string) => {
       let msg = 'Advertisement updated.';
+      let updatedAd: StoreAd | null = null;
       setAds((prev) =>
         prev.map((ad) => {
           if (ad.id !== id) return ad;
@@ -519,10 +706,16 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
           msg = next
             ? `"${ad.title}" is now visible on the storefront.`
             : `"${ad.title}" hidden from the storefront.`;
-          return { ...ad, active: next, updatedAt: 'Updated Just Now' };
+          updatedAd = { ...ad, active: next, updatedAt: 'Updated Just Now' };
+          return updatedAd;
         }),
       );
       pushToast(msg, 'info');
+      if (isSupabaseConfigured && updatedAd) {
+        upsertAdDb(updatedAd).catch(() =>
+          pushToast('Failed to update advertisement in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -531,6 +724,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (id: string) => {
       setAds((prev) => prev.filter((ad) => ad.id !== id));
       pushToast('Advertisement removed.', 'info');
+      if (isSupabaseConfigured) {
+        deleteAdDb(id).catch(() =>
+          pushToast('Failed to delete advertisement in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -548,6 +746,11 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       };
       setBroadcasts((prev) => [next, ...prev]);
       pushToast(`Broadcast scheduled for ${next.target}.`);
+      if (isSupabaseConfigured) {
+        upsertBroadcastDb(next).catch(() =>
+          pushToast('Failed to save broadcast in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -555,15 +758,22 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
   const toggleBroadcastActive = useCallback(
     (id: string) => {
       let message = 'Broadcast updated.';
+      let updatedBc: ScheduledBroadcast | null = null;
       setBroadcasts((prev) =>
         prev.map((item) => {
           if (item.id !== id) return item;
           const nextActive = !item.active;
           message = nextActive ? 'Broadcast resumed.' : 'Broadcast paused.';
-          return { ...item, active: nextActive };
+          updatedBc = { ...item, active: nextActive };
+          return updatedBc;
         }),
       );
       pushToast(message, 'info');
+      if (isSupabaseConfigured && updatedBc) {
+        upsertBroadcastDb(updatedBc).catch(() =>
+          pushToast('Failed to update broadcast in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -572,17 +782,28 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
     (id: string) => {
       setBroadcasts((prev) => prev.filter((item) => item.id !== id));
       pushToast('Scheduled broadcast removed.', 'info');
+      if (isSupabaseConfigured) {
+        deleteBroadcastDb(id).catch(() =>
+          pushToast('Failed to delete broadcast in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
 
   const updateMarketingSettings = useCallback(
     (settings: Omit<MarketingSettings, 'updatedAt'>) => {
-      setMarketingSettings({
+      const next = {
         ...settings,
         updatedAt: 'Saved Just Now',
-      });
+      };
+      setMarketingSettings(next);
       pushToast('Digital marketing settings saved.');
+      if (isSupabaseConfigured) {
+        saveSiteSettingsDb({ marketingSettings: next }).catch(() =>
+          pushToast('Failed to save marketing settings in Supabase.', 'warning'),
+        );
+      }
     },
     [pushToast],
   );
@@ -605,6 +826,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       setCartOpen,
       checkoutOpen,
       setCheckoutOpen,
+      authUser,
+      authLoading,
+      signOut,
       toasts,
       addProduct,
       updateProduct,
@@ -647,6 +871,9 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
       cartShipping,
       cartOpen,
       checkoutOpen,
+      authUser,
+      authLoading,
+      signOut,
       toasts,
       addProduct,
       updateProduct,

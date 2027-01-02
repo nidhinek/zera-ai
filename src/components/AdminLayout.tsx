@@ -3,6 +3,7 @@ import { Link, useLocation } from '@tanstack/react-router';
 import {
   Image as ImageIcon,
   LayoutDashboard,
+  LogOut,
   Megaphone,
   Package,
   Plus,
@@ -11,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useStore } from '../context/StoreContext';
 import { ToastHost } from './ui/ToastHost';
+import { AdminAuthGate } from './AdminAuthGate';
 
 interface NavItem {
   label: string;
@@ -47,11 +49,12 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
   const location = useLocation();
   const pathname = location.pathname.replace(/\/+$/, '') || '/admin';
   const pageTitle = PAGE_TITLES[pathname] ?? 'Overview';
-  const { orders } = useStore();
+  const { orders, authUser, signOut } = useStore();
   const pendingOrdersCount = orders.filter((o) => o.status === 'Pending').length;
 
   return (
-    <div className="min-h-screen bg-canvas text-ink flex flex-col lg:flex-row">
+    <AdminAuthGate>
+      <div className="min-h-screen bg-canvas text-ink flex flex-col lg:flex-row">
       {/* Desktop Left Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 lg:left-0 bg-white border-r border-hairline z-30">
         <div className="h-[68px] px-6 flex items-center border-b border-hairline">
@@ -113,6 +116,16 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
           >
             View Customer Storefront
           </Link>
+          {authUser && (
+            <button
+              type="button"
+              onClick={signOut}
+              className="w-full min-h-[40px] px-4 rounded-xl text-xs font-semibold text-ink-muted hover:text-[#991B1B] hover:bg-canvas flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+            >
+              <LogOut className="w-3.5 h-3.5" />
+              <span>Sign Out</span>
+            </button>
+          )}
         </div>
       </aside>
 
@@ -135,7 +148,17 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
             </h1>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2 shrink-0">
+            {authUser && (
+              <button
+                type="button"
+                onClick={signOut}
+                aria-label="Sign out"
+                className="lg:hidden min-h-[40px] min-w-[40px] rounded-xl border border-hairline bg-white flex items-center justify-center text-ink-muted hover:text-[#991B1B] cursor-pointer"
+              >
+                <LogOut className="w-4 h-4" />
+              </button>
+            )}
             {pathname !== '/admin/add-product' && (
               <Link
                 to="/admin/add-product"
@@ -198,6 +221,7 @@ export function AdminLayout({ children }: { children: React.ReactNode }) {
       </nav>
 
       <ToastHost />
-    </div>
+      </div>
+    </AdminAuthGate>
   );
 }
